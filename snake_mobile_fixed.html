@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"/>
+  <title>Змійка — мобільна (fixed)</title>
+  <style>
+    html, body { height: 100%; margin: 0; background:#0d0f14; color:#e6e6e6; font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; }
+    #wrap { display:flex; flex-direction:column; height:100%; }
+    #topbar { display:flex; justify-content:space-between; align-items:center; padding:10px 12px; gap:10px; }
+    #stats { font-weight:600; letter-spacing:.3px; }
+    #btns > button, #pauseBtn, #resetBtn { background:#1c2230; color:#e6e6e6; border:1px solid #2c3446; border-radius:10px; padding:10px 12px; font-size:14px; }
+    #btns { display:flex; gap:8px; }
+    #canvasWrap { flex:1; display:flex; align-items:center; justify-content:center; touch-action:none; }
+    canvas { background:#10151f; border:1px solid #1e2635; border-radius:14px; touch-action:none; }
+    #controls { display:grid; grid-template-columns:80px 80px 80px; grid-template-rows:80px 80px; gap:14px; justify-content:center; padding:16px 0 24px; user-select:none; -webkit-user-select:none; }
+    .pad { background:#1c2230; border:1px solid #2c3446; border-radius:16px; display:flex; align-items:center; justify-content:center; font-weight:700; font-size:18px; }
+    .pad:active { transform:scale(0.98); }
+    #up { grid-column:2; grid-row:1; }
+    #left { grid-column:1; grid-row:2; }
+    #down { grid-column:2; grid-row:2; }
+    #right{ grid-column:3; grid-row:2; }
+    @media (min-width: 560px) { #controls { grid-template-columns:90px 90px 90px; grid-template-rows:90px 90px; } .pad { font-size:20px; } }
+  </style>
+</head>
+<body>
+<div id="wrap">
+  <div id="topbar">
+    <div id="stats">Очки: <span id="score">0</span> • Рекорд: <span id="best">0</span></div>
+    <div id="btns">
+      <button id="pauseBtn">Пауза</button>
+      <button id="resetBtn" title="Нова гра">Скинути</button>
+    </div>
+  </div>
+
+  <div id="canvasWrap">
+    <canvas id="game" width="360" height="480"></canvas>
+  </div>
+
+  <div id="controls">
+    <button class="pad" id="up">▲</button>
+    <button class="pad" id="left">◀</button>
+    <button class="pad" id="down">▼</button>
+    <button class="pad" id="right">▶</button>
+  </div>
+</div>
+
+<script>
+(() => {
+  const cvs = document.getElementById('game');
+  const ctx = cvs.getContext('2d');
+  const scoreEl = document.getElementById('score');
+  const bestEl = document.getElementById('best');
+  const pauseBtn = document.getElementById('pauseBtn');
+  const resetBtn = document.getElementById('resetBtn');
+  const DPR = Math.max(1, Math.floor(window.devicePixelRatio || 1));
+
+  const state = {
+    grid: 24,
+    cell: 16,
+    speedMs: 90,
+    acc: 0,
+    last: 0,
+    dir: {x:1,y:0},
+    nextDir: {x:1,y:0},
+    snake: [],
+    food: {x:0,y:0},
+    score: 0,
+    best: Number(localStorage.getItem('snake_best') || 0),
+    running: true,
+    over: false,
+  };
+
+  function clamp(min,v,max){ return Math.max(min, Math.min(max,v)); }
+
+  function resize() {
+    const padding = 20;
+    const availW = window.innerWidth - padding*2;
+    const availH = (window.innerHeight - document.getElementById('topbar').offsetHeight - document.getElementById('controls').offsetHeight) - padding*2;
+    const targetCells = clamp(18, Math.floor(Math.min(availW, availH) / 16), 32);
+    state.grid = targetCells;
+    state.cell = Math.floor(Math.min(availW, availH) / targetCells);
+    const w = state.grid * state.cell, h = state.grid * state.cell;
+    cvs.style.width = w + 'px';
+    cvs.style.height = h + 'px';
+    cvs.width = w * DPR;
+    cvs.height = h * DPR;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  }
+
+  function startGame() {
+    state.score = 0;
+    scoreEl.textContent = state.score;
+    state.dir = {x:1,y:0};
+    state.nextDir = {x:1,y:0};
+    const mid = Math.floor(state.grid/2);
+
+    // FIX: head at the rightmost part, body extends to the left,
+    // so first move to the right does NOT collide with the body.
+    state.snake = [
+      {x: mid,   y: mid},   // head
+      {x: mid-1, y: mid},
+      {x: mid-2, y: mid},
+      {x: mid-3, y: mid},
+      {x: mid-4, y: mid},
+    ];
+    placeFood();
+    state.acc = 0; state.last = 0;
+    state.running = true; state.over = false;
+    state.speedMs = 90;
+  }
+
+  function randInt(n){ return Math.floor(Math.random()*n); }
+  function placeFood(){
+    let pos;
+    while (true) {
+      pos = {x: randInt(state.grid), y: randInt(state.grid)};
+      if (!state.snake.some(s => s.x===pos.x && s.y===pos.y)) break;
+    }
+    state.food = pos;
+  }
+
+  function step(dt) {
+    if (!state.running || state.over) return;
+    state.acc += dt;
+    if (state.acc < state.speedMs) return;
+    state.acc = 0;
+
+    const nd = state.nextDir, d = state.dir;
+    if (!(nd.x === -d.x && nd.y === -d.y)) state.dir = {x: nd.x, y: nd.y};
+
+    const head = state.snake[0];
+    const nx = head.x + state.dir.x;
+    const ny = head.y + state.dir.y;
+
+    if (nx<0 || ny<0 || nx>=state.grid || ny>=state.grid) return gameOver();
+    if (state.snake.some((s,i)=> i>0 && s.x===nx && s.y===ny)) return gameOver();
+
+    state.snake.unshift({x:nx,y:ny});
+
+    if (nx===state.food.x && ny===state.food.y) {
+      state.score++;
+      scoreEl.textContent = state.score;
+      if (state.score > state.best) {
+        state.best = state.score;
+        localStorage.setItem('snake_best', String(state.best));
+      }
+      bestEl.textContent = state.best;
+      placeFood();
+      if (state.score % 5 === 0) state.speedMs = Math.max(50, state.speedMs - 5);
+    } else {
+      state.snake.pop();
+    }
+  }
+
+  function gameOver(){
+    state.over = true;
+    state.running = false;
+    draw();
+  }
+
+  function drawGrid() {
+    const size = state.grid * state.cell;
+    ctx.fillStyle = '#0e141f';
+    ctx.fillRect(0,0,size,size);
+
+    ctx.strokeStyle = '#141c2a';
+    ctx.lineWidth = 1;
+    for (let i=1;i<state.grid;i++) {
+      const p = i*state.cell + 0.5;
+      ctx.beginPath(); ctx.moveTo(p,0); ctx.lineTo(p,size); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0,p); ctx.lineTo(size,p); ctx.stroke();
+    }
+  }
+
+  function drawSnake() {
+    ctx.fillStyle = '#5ad1ff';
+    for (let i=1;i<state.snake.length;i++) {
+      const s = state.snake[i];
+      ctx.fillRect(s.x*state.cell+1, s.y*state.cell+1, state.cell-2, state.cell-2);
+    }
+    const h = state.snake[0];
+    ctx.fillStyle = '#64ff8a';
+    ctx.fillRect(h.x*state.cell+1, h.y*state.cell+1, state.cell-2, state.cell-2);
+  }
+
+  function drawFood() {
+    ctx.fillStyle = '#ff5a6e';
+    const r = Math.floor(state.cell/2)-1;
+    const cx = state.food.x*state.cell + state.cell/2;
+    const cy = state.food.y*state.cell + state.cell/2;
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI*2); ctx.fill();
+  }
+
+  function drawOverlay(text, sub) {
+    const size = state.grid * state.cell;
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.fillRect(0,0,size,size);
+    ctx.fillStyle = '#e6e6e6';
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 28px system-ui';
+    ctx.fillText(text, size/2, size/2 - 10);
+    ctx.font = '16px system-ui';
+    ctx.fillText(sub, size/2, size/2 + 18);
+  }
+
+  function draw(){
+    drawGrid();
+    drawFood();
+    drawSnake();
+    if (!state.running && !state.over) drawOverlay('Пауза', 'Натисніть "Пауза" або стрілку');
+    if (state.over) drawOverlay('Гру завершено', 'Скинути — нова спроба');
+  }
+
+  function setDir(x,y){ state.nextDir = {x,y}; }
+  document.getElementById('up').addEventListener('click', ()=>setDir(0,-1));
+  document.getElementById('down').addEventListener('click', ()=>setDir(0,1));
+  document.getElementById('left').addEventListener('click', ()=>setDir(-1,0));
+  document.getElementById('right').addEventListener('click', ()=>setDir(1,0));
+
+  window.addEventListener('keydown', (e)=>{
+    const k = e.key.toLowerCase();
+    if (k==='arrowup' || k==='w') setDir(0,-1);
+    else if (k==='arrowdown' || k==='s') setDir(0,1);
+    else if (k==='arrowleft' || k==='a') setDir(-1,0);
+    else if (k==='arrowright' || k==='d') setDir(1,0);
+    else if (k===' ') togglePause();
+  });
+
+  let touchStart=null;
+  function onTouchStart(e){ const t=e.changedTouches[0]; touchStart={x:t.clientX,y:t.clientY,time:performance.now()}; }
+  function onTouchEnd(e){
+    if (!touchStart) return;
+    const t=e.changedTouches[0];
+    const dx=t.clientX - touchStart.x;
+    const dy=t.clientY - touchStart.y;
+    const dt=performance.now() - touchStart.time;
+    const absX=Math.abs(dx), absY=Math.abs(dy);
+    const THRESH = 20;
+    if (dt<350 && (absX>THRESH || absY>THRESH)) {
+      if (absX>absY) setDir(dx>0?1:-1,0); else setDir(0, dy>0?1:-1);
+    }
+    touchStart=null;
+  }
+  cvs.addEventListener('touchstart', onTouchStart, {passive:true});
+  cvs.addEventListener('touchend', onTouchEnd, {passive:true});
+  ['touchmove','touchstart'].forEach(type=>cvs.addEventListener(type, e=>e.preventDefault(), {passive:false}));
+
+  function togglePause(){
+    if (state.over) return;
+    state.running = !state.running;
+    pauseBtn.textContent = state.running ? 'Пауза' : 'Продовжити';
+    draw();
+  }
+  pauseBtn.addEventListener('click', togglePause);
+  resetBtn.addEventListener('click', ()=>{ state.speedMs = 90; startGame(); });
+
+  function loop(ts){
+    const dt = state.last ? (ts - state.last) : 0;
+    state.last = ts;
+    step(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  window.addEventListener('resize', ()=>{ const oldGrid = state.grid; resize(); if (oldGrid !== state.grid) startGame(); draw(); });
+  bestEl.textContent = state.best;
+  resize();
+  startGame();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
